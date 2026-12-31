@@ -84,7 +84,7 @@ The three `test` lines print nothing when they hold. The third fails when a line
 `git submodule status` starts with `+` or `-`: a library at another commit than the tag pins.
 `tools/snapshots.py --check` prints nothing when the build is the one `test/snapshots/` records.
 `tools/check_addresses.py` prints the address, init code hash and code hash and that 5 files agree.
-`forge test --match-contract DeployTest` must end with `18 passed; 0 failed`: one of its tests pins
+`forge test --match-contract DeployTest` must end with `23 passed; 0 failed`: one of its tests pins
 the documented salt, init code hash, address and code hash to the build.
 
 ## 2. Set the approved values
