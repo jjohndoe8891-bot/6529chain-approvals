@@ -14,6 +14,24 @@ contract DeployAnotherBuild is Deploy {
     }
 }
 
+/// @dev The script with an init code shorter than the reviewed runtime.
+contract DeployShortBuild is Deploy {
+    function initCode() public pure override returns (bytes memory) {
+        return hex"00";
+    }
+}
+
+/// @dev Opens two internal checks that `deploy` and `check` reach with matching values only.
+contract DeployChecks is Deploy {
+    function layout(string memory json) external view returns (uint256 start, uint256 length) {
+        return _layout(json);
+    }
+
+    function checkDeployed(address deployment, bytes32 codeHash) external view {
+        _checkDeployed(deployment, codeHash);
+    }
+}
+
 /// @dev The deployment script against a CREATE2 deployer with its canonical code: the checks
 /// before broadcast, the prediction of the address and the code hash, the checks after deploying,
 /// and re-runs.
@@ -252,6 +270,64 @@ contract DeployTest is Test {
             abi.encodeWithSelector(Deploy.RuntimeNotTheReviewedOne.selector, p.expectedAddress, keccak256(elsewhere))
         );
         script.deploy(p);
+    }
+
+    /// The reviewed runtime with its own address in place and one other byte changed.
+    function test_RerunRefusesOneOtherByteInTheRuntime() public {
+        Deploy.Params memory p = _approved(SALT);
+        bytes memory code = address(script.deploy(p)).code;
+        code[code.length - 1] ^= 0x01;
+        vm.etch(p.expectedAddress, code);
+        vm.expectRevert(
+            abi.encodeWithSelector(Deploy.RuntimeNotTheReviewedOne.selector, p.expectedAddress, keccak256(code))
+        );
+        script.deploy(p);
+    }
+
+    /// CREATE2 fails at an address with a nonce, so the deployer returns no address. The failed
+    /// CREATE2 uses up the gas it is given, so the call has a limit.
+    function test_StopsWhenTheDeployerCreatesNothing() public {
+        Deploy.Params memory p = _approved(SALT);
+        vm.setNonce(p.expectedAddress, 1);
+        vm.expectRevert(abi.encodeWithSelector(Deploy.DeploymentFailed.selector, p.expectedAddress, address(0)));
+        script.deploy{gas: 30_000_000}(p);
+    }
+
+    function test_RefusesAnInitCodeShorterThanTheRuntime() public {
+        DeployShortBuild short = new DeployShortBuild();
+        bytes32 reviewed = vm.parseJsonBytes32(_snapshot(), ".runtimeHashWithSelfZeroed");
+        vm.expectRevert(abi.encodeWithSelector(Deploy.RuntimeNotInInitCode.selector, reviewed, bytes32(0)));
+        short.predictCodeHash(SALT);
+    }
+
+    function test_RefusesAnotherPredictedCodeHash() public {
+        DeployChecks checks = new DeployChecks();
+        address deployment = address(script.deploy(_approved(SALT)));
+        checks.checkDeployed(deployment, deployment.codehash);
+
+        bytes32 other = keccak256("another code hash");
+        vm.expectRevert(
+            abi.encodeWithSelector(Deploy.CodeHashMismatch.selector, deployment, other, deployment.codehash)
+        );
+        checks.checkDeployed(deployment, other);
+    }
+
+    /// The script knows one immutable of 32 bytes inside the runtime, and stops on any other layout.
+    function test_RefusesAnotherSnapshotLayout() public {
+        DeployChecks checks = new DeployChecks();
+        (uint256 start, uint256 length) =
+            checks.layout('{"immutableSelf":[{"start":68,"length":32}],"runtimeLength":100}');
+        assertEq(start, 68);
+        assertEq(length, 100);
+
+        vm.expectRevert(abi.encodeWithSelector(Deploy.SnapshotHasOtherLayout.selector, "immutableSelf"));
+        checks.layout('{"immutableSelf":[{"start":4,"length":32},{"start":68,"length":32}],"runtimeLength":100}');
+
+        vm.expectRevert(abi.encodeWithSelector(Deploy.SnapshotHasOtherLayout.selector, "immutableSelf[0].length"));
+        checks.layout('{"immutableSelf":[{"start":68,"length":20}],"runtimeLength":100}');
+
+        vm.expectRevert(abi.encodeWithSelector(Deploy.SnapshotHasOtherLayout.selector, "immutableSelf[0].start"));
+        checks.layout('{"immutableSelf":[{"start":69,"length":32}],"runtimeLength":100}');
     }
 
     function test_CheckReadsTheDeployment() public {
