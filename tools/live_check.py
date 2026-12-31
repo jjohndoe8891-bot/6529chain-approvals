@@ -32,6 +32,7 @@ endpoint cannot be read.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import pathlib
@@ -98,16 +99,21 @@ def endpoint(url: str, attempts: int = 3) -> Call:
             except urllib.error.HTTPError as error:
                 # 429 and 5xx can pass; any other status is the request's fault and will not.
                 reply = {"error": f"HTTP {error.code}", "transient": error.code == 429 or error.code >= 500}
-            except (urllib.error.URLError, TimeoutError) as error:
+            except (OSError, http.client.HTTPException) as error:
                 reply = {"error": str(error), "transient": True}
-            except json.JSONDecodeError as error:
+            except (json.JSONDecodeError, UnicodeDecodeError) as error:
                 reply = {"error": f"not JSON: {error}", "transient": True}
+            if not isinstance(reply, dict) or not ("error" in reply or "result" in reply):
+                reply = {"error": f"not a JSON-RPC response: {reply!r}", "transient": False}
             # A public endpoint spreads requests over servers, and one may not have the block yet.
             if "error" not in reply or attempt == attempts - 1 or not retryable(reply):
                 break
             time.sleep(2 * (attempt + 1))
         if "error" in reply:
             raise EndpointError(f"{method}: {reply['error']}")
+        # Null is an answer only where the endpoint may not have what was asked for.
+        if reply["result"] is None and method not in ("eth_getTransactionReceipt", "eth_getBlockByNumber"):
+            raise EndpointError(f"{method}: the result is null")
         return reply["result"]
 
     return call

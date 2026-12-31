@@ -1219,6 +1219,8 @@ def main(argv: list[str]) -> int:
         else:
             text = args.code_file.read_text(encoding="utf-8").strip()
         runtime = bytes.fromhex(text.removeprefix("0x"))
+    elif args.address:
+        parser.error("--address needs --code-file or --rpc; the build is proven at its CREATE2 address")
     else:
         runtime, address = build_runtime()
     result = prove(runtime, address)
