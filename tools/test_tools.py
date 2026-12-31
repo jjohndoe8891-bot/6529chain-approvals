@@ -174,6 +174,43 @@ class SlitherTest(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn("stale triage row", problems[0])
 
+    def run_main(self, run) -> tuple[int, str]:
+        """main() with run in place of subprocess.run. Returns its status and what it printed."""
+        from unittest import mock
+
+        printed = io.StringIO()
+        with mock.patch.object(check_slither.subprocess, "run", run), \
+                contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
+            return check_slither.main(), printed.getvalue()
+
+    def test_a_checkout_whose_location_hides_findings_is_named_and_not_read(self) -> None:
+        from unittest import mock
+
+        config = (check_slither.ROOT / "slither.config.json").read_text(encoding="utf-8")
+        for folder, started in (("projects", 1), ("latest", 0), ("contest", 0), ("lib", 0), ("node_modules", 0)):
+            commands: list = []
+
+            def run(command, commands=commands, **options):
+                commands.append(command)
+                return types.SimpleNamespace(stdout='{"success": false}', stderr="")
+
+            with self.subTest(folder=folder), tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp) / folder / "6529-approvals"
+                root.mkdir(parents=True)
+                (root / "slither.config.json").write_text(config, encoding="utf-8")
+                with mock.patch.object(check_slither, "ROOT", root):
+                    status, printed = self.run_main(run)
+                self.assertEqual((status, len(commands)), (2, started))
+                self.assertEqual("move the checkout" in printed, not started)
+
+    def test_a_missing_slither_exits_2(self) -> None:
+        def run(command, **options):
+            raise FileNotFoundError(2, "No such file or directory", "slither")
+
+        status, printed = self.run_main(run)
+        self.assertEqual(status, 2)
+        self.assertIn("Slither could not be started", printed)
+
     def test_the_committed_table_parses(self) -> None:
         text = check_slither.TRIAGE.read_text(encoding="utf-8")
         self.assertGreater(len(check_slither.triage_rows(text)), 0)
@@ -3067,6 +3104,11 @@ once at most. Gas is not priced.
                 self.assertEqual(self.main(), expected)
                 build.assert_called_once_with()
 
+    def test_an_address_without_a_file_or_an_endpoint_is_refused(self) -> None:
+        with self.no_build(), self.assertRaises(SystemExit) as raised:
+            self.main("--address", hex(self.ADDRESS))
+        self.assertEqual(raised.exception.code, 2)
+
     def test_code_read_through_an_endpoint_is_proven_and_checked_against_the_record(self) -> None:
         from unittest import mock
 
@@ -5000,6 +5042,51 @@ class LiveCheckTest(unittest.TestCase):
         calls, raised = self.endpoint_with_status(503)
         self.assertEqual(len(calls), 3)
         self.assertIn("HTTP 503", str(raised))
+
+    def main_with_reply(self, reply) -> tuple[int, int, str]:
+        """Run main() on the real endpoint() against a urlopen that always gives this reply, bytes
+        or an error. Returns the exit code, the number of requests and what was printed."""
+        from unittest import mock
+
+        calls: list = []
+
+        def answer(request, timeout):
+            calls.append(request)
+            if isinstance(reply, bytes):
+                return io.BytesIO(reply)
+            raise reply
+
+        printed = io.StringIO()
+        with mock.patch.object(live_check.urllib.request, "urlopen", answer), \
+                mock.patch.object(live_check.time, "sleep", lambda _: None), \
+                contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
+            code = live_check.main(["--sepolia-rpc", "http://example.invalid", "--mainnet-rpc", "http://example.invalid"])
+        return code, len(calls), printed.getvalue()
+
+    def test_main_exits_2_when_the_endpoint_sends_no_json(self) -> None:
+        code, requests, printed = self.main_with_reply(b"<html>")
+        self.assertEqual((code, requests), (2, 3))
+        self.assertIn("an endpoint could not be read: eth_chainId: not JSON", printed)
+
+    def test_a_connection_that_breaks_off_is_tried_again_and_exits_2(self) -> None:
+        import http.client
+
+        for error in (
+            http.client.RemoteDisconnected("Remote end closed connection without response"),
+            http.client.IncompleteRead(b"{"),
+            ConnectionResetError("Connection reset by peer"),
+        ):
+            with self.subTest(error=error):
+                code, requests, printed = self.main_with_reply(error)
+                self.assertEqual((code, requests), (2, 3))
+                self.assertIn("an endpoint could not be read: eth_chainId", printed)
+
+    def test_a_reply_without_a_usable_result_exits_2(self) -> None:
+        for reply in (b'{"jsonrpc": "2.0", "id": 1}', b'{"jsonrpc": "2.0", "id": 1, "result": null}', b"[]"):
+            with self.subTest(reply=reply):
+                code, _, printed = self.main_with_reply(reply)
+                self.assertEqual(code, 2)
+                self.assertIn("an endpoint could not be read: eth_chainId", printed)
 
     def test_the_mainnet_override_is_the_code_whose_hash_was_checked(self) -> None:
         seen: list = []

@@ -6,8 +6,8 @@ Usage (Python 3.10 or later, Slither from requirements-tools.in, Foundry on the 
     python tools/check_slither.py
 
 Every finding counts, whatever its impact. Only findings with an element in a source file under
-src/ count; the check reads each element's repository-relative path, so the checkout's own
-location cannot hide or add findings.
+src/ count, by each element's repository-relative path. Slither itself drops findings by absolute
+path, so the check exits 2 in a checkout whose own location would hide them.
 
 The triage rows are the table in docs/security/slither-triage.md. A row matches findings by
 detector, impact, the function or variable the finding names, and the expression it flags (`-`
@@ -98,9 +98,19 @@ def problems(found: collections.Counter, rows: dict[Key, int]) -> list[str]:
 
 
 def main() -> int:
-    proc = subprocess.run(
-        ["slither", ".", "--json", "-"], cwd=ROOT, capture_output=True, text=True, stdin=subprocess.DEVNULL
-    )
+    # Slither searches filter_paths in absolute paths and takes any file below a folder named lib
+    # or node_modules for a dependency, so in some places it would drop every finding in src/.
+    hidden = json.loads((ROOT / "slither.config.json").read_text(encoding="utf-8"))["filter_paths"]
+    if re.search(hidden, f"{ROOT.as_posix()}/") or {"lib", "node_modules"} & set(ROOT.parts):
+        print(f"check_slither: Slither would drop every finding under {ROOT}; move the checkout", file=sys.stderr)
+        return 2
+    try:
+        proc = subprocess.run(
+            ["slither", ".", "--json", "-"], cwd=ROOT, capture_output=True, text=True, stdin=subprocess.DEVNULL
+        )
+    except OSError as error:
+        print(f"check_slither: Slither could not be started: {error}", file=sys.stderr)
+        return 2
     try:
         report = json.loads(proc.stdout)
     except json.JSONDecodeError:
